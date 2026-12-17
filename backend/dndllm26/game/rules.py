@@ -29,7 +29,7 @@ async def decide_roll(
             RollDecisionOutput,
             model=models.utility_model,
             temperature=0.0,
-            num_predict=260,
+            num_predict=420,
         )
     except (ModelUnavailableError, ModelResponseError) as exc:
         logger.warning("Utility roll decision fell back to deterministic rules: %s", exc)

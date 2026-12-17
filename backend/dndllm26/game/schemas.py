@@ -8,6 +8,20 @@ from dndllm26.game.dice import normalize_formula
 from dndllm26.game.text import clean_choice_list, clean_choice_value, clean_roll_text
 
 
+def fit_text(value: str, limit: int) -> str:
+    """Shorten text to limit characters at a sentence or word boundary, never mid-word."""
+    text = value.strip()
+    if len(text) <= limit:
+        return text
+    window = text[:limit]
+    sentence = max(window.rfind(". "), window.rfind("! "), window.rfind("? "))
+    if sentence >= limit // 2:
+        return window[: sentence + 1]
+    if text[limit].isspace():
+        return window.rstrip(" ,;:-") + "\u2026"
+    return window.rsplit(" ", 1)[0].rstrip(" ,;:-") + "\u2026"
+
+
 class RollDecisionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -43,10 +57,20 @@ class RollDecisionOutput(BaseModel):
         cleaned = clean_choice_value(value)[:80]
         return cleaned or None
 
-    @field_validator("narration", "reason", "action_summary", "lore_query")
+    @field_validator("narration")
+    @classmethod
+    def bounded_narration(cls, value: str) -> str:
+        return fit_text(value, 360)
+
+    @field_validator("reason")
+    @classmethod
+    def bounded_reason(cls, value: str) -> str:
+        return fit_text(value, 260)
+
+    @field_validator("action_summary", "lore_query")
     @classmethod
     def bounded_text(cls, value: str) -> str:
-        return value.strip()[:180]
+        return fit_text(value, 180)
 
     @field_validator("encounter_names")
     @classmethod
