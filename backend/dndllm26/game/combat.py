@@ -854,6 +854,13 @@ def _run_automatic_turns(session: Session, encounter: Encounter, events: list[st
     if not protagonist:
         _recover_party(session, encounter, events, "The party was overwhelmed.")
         return
+    if not any(item.side == "enemy" and not item.defeated for item in combatants):
+        # Check before the turn loop: it skips defeated actors, so when the last enemy
+        # falls to the protagonist nobody is left to reach the in-loop check.
+        encounter.status = "victory"
+        events.append("The party wins the encounter.")
+        _clear_encounter_conditions(session, encounter)
+        return
     protagonist_index = combatants.index(protagonist)
     turn_order = combatants[protagonist_index + 1 :] + combatants[:protagonist_index]
     for actor in turn_order:
