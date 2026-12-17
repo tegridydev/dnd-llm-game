@@ -112,6 +112,32 @@ def test_utility_validates_schema_locally_and_embeddings_restore_order():
     asyncio.run(run())
 
 
+def test_embeddings_accept_a_first_item_without_an_index():
+    # Gemini's OpenAI-compatible endpoint drops "index" when it is 0 (proto3 default).
+    def endpoint(request):
+        return httpx.Response(
+            200,
+            json={"data": [{"embedding": [1.0, 0.0]}, {"index": 1, "embedding": [0.0, 1.0]}]},
+        )
+
+    async def run():
+        service = ModelService(
+            Settings(
+                llm_provider="lmstudio",
+                llm_chat_model="story",
+                llm_embed_provider="same",
+                llm_embed_model="vectors",
+            ),
+            transport=httpx.MockTransport(endpoint),
+        )
+        try:
+            assert await service.embed_batch(["one", "two"]) == [[1, 0], [0, 1]]
+        finally:
+            await service.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failure", ["truncated", "redirect"])
 def test_truncated_output_and_redirect_cannot_commit_or_forward_key(failure):
     hits = []

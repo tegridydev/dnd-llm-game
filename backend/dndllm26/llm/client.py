@@ -434,8 +434,9 @@ class ModelService:
             if native:
                 ordered = result["embeddings"]
             else:
-                rows = sorted(result["data"], key=lambda item: item["index"])
-                if [item["index"] for item in rows] != list(range(len(texts))):
+                # Gemini omits "index" when it is 0, so a missing key means 0.
+                rows = sorted(result["data"], key=lambda item: item.get("index", 0))
+                if [item.get("index", 0) for item in rows] != list(range(len(texts))):
                     raise ValueError("invalid indices")
                 ordered = [item["embedding"] for item in rows]
             if not isinstance(ordered, list) or len(ordered) != len(texts):
