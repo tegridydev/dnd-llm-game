@@ -257,3 +257,27 @@ def test_untrusted_host_rejected_and_archived_campaign_is_read_only(settings) ->
         )
         assert opening.status_code == rest.status_code == 409
         assert client.get(f"/api/campaigns/{campaign_id}/export").status_code == 200
+
+
+def test_combat_action_streams_roll_required(settings) -> None:
+    from dndllm26.game.combat import encounter_detail, start_encounter
+
+    app = create_app(settings)
+    with TestClient(app) as client:
+        campaign = _create_campaign(client)
+        campaign_id = int(campaign["id"])  # type: ignore[call-overload]
+        with Session(app.state.resources.engine) as session:
+            encounter = start_encounter(session, campaign_id, ["bandit"])
+            session.commit()
+            detail = encounter_detail(session, campaign_id)
+            assert detail is not None
+            target = next(c for c in detail["combatants"] if c["side"] == "enemy")
+            encounter_id, target_id = int(encounter.id or 0), int(target["id"])
+        url = f"/api/campaigns/{campaign_id}/encounters/{encounter_id}/actions/stream"
+        body = {"action_id": "weapon_attack", "target_id": target_id}
+        headers = {"Idempotency-Key": "combat-route-1"}
+        for _ in range(2):  # the second call is the "retry safely" replay
+            response = client.post(url, json=body, headers=headers)
+            assert response.status_code == 200
+            assert "event: roll_required" in response.text
+            assert "event: done" in response.text
