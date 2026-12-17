@@ -142,3 +142,74 @@ def test_truncated_output_and_redirect_cannot_commit_or_forward_key(failure):
 
     asyncio.run(run())
     assert hits == ["https://api.openai.com/v1/chat/completions"]
+
+
+def _gemma_service(handler) -> ModelService:
+    return ModelService(
+        Settings(
+            llm_provider="gemini",
+            llm_chat_model="gemma-4-31b-it",
+            llm_allow_remote=True,
+            llm_api_key="example-key",
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def test_gemma_reasoning_is_not_narrated_and_thinking_is_minimal() -> None:
+    thought = {"extra_content": {"google": {"thought": True}}}
+
+    def endpoint(request):
+        assert json.loads(request.content)["reasoning_effort"] == "minimal"
+        return stream_response(
+            {"choices": [{"delta": {"content": "<thought>* Role: DM. * Two sent", **thought}}]},
+            {"choices": [{"delta": {"content": "ences.</thou", **thought}}]},
+            {"choices": [{"delta": {"content": "ght>Cold rain lashes the piers."}}]},
+            {"choices": [{"delta": {"content": " A bell chimes."}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        )
+
+    async def run():
+        service = _gemma_service(endpoint)
+        try:
+            text = "".join([part async for part in service.stream_dm("system", "prompt")])
+            assert text == "Cold rain lashes the piers. A bell chimes."
+        finally:
+            await service.close()
+
+    asyncio.run(run())
+
+
+def test_thought_tags_are_removed_without_the_provider_flag() -> None:
+    def endpoint(request):
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "<thought>plan it</thought>Calm water."}}]},
+        )
+
+    async def run():
+        service = _gemma_service(endpoint)
+        try:
+            assert await service.chat_text("system", "prompt") == "Calm water."
+        finally:
+            await service.close()
+
+    asyncio.run(run())
+
+
+def test_unflagged_thought_with_split_tags_in_stream() -> None:
+    chunks = ["<tho", "ught>hidden", " plan</thought", ">Visible", " <b", " ok"]
+
+    def endpoint(request):
+        events = [{"choices": [{"delta": {"content": c}}]} for c in chunks]
+        return stream_response(*events, {"choices": [{"delta": {}, "finish_reason": "stop"}]})
+
+    async def run():
+        service = _gemma_service(endpoint)
+        try:
+            text = "".join([part async for part in service.stream_dm("system", "prompt")])
+            assert text == "Visible <b ok"
+        finally:
+            await service.close()
+
+    asyncio.run(run())

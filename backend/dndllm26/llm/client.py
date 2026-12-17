@@ -73,6 +73,79 @@ async def _records(response: httpx.Response, *, sse: bool) -> AsyncIterator[str]
         yield buffer.decode("utf-8")
 
 
+_THOUGHT_OPEN = ("<thought>", "<think>")
+_THOUGHT_CLOSE = ("</thought>", "</think>")
+
+
+def _partial_tag(text: str, tags: tuple[str, ...]) -> int:
+    """Length of the longest suffix of text that could be the start of a tag."""
+    for size in range(min(len(text), max(map(len, tags)) - 1), 0, -1):
+        if any(tag.startswith(text[-size:]) for tag in tags):
+            return size
+    return 0
+
+
+class _ThoughtFilter:
+    """Removes <thought>...</thought> reasoning that some models emit as plain content.
+
+    Gemma on the Gemini API streams its reasoning inside the normal content field, wrapped in
+    thought tags and flagged with extra_content.google.thought. Tags can be split across
+    chunks, and the closing tag can arrive without a matching opener once flagged chunks are
+    dropped, so stray closing tags are removed too.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._inside = False
+
+    def feed(self, text: str, *, flagged: bool = False) -> str:
+        self._buffer += text
+        out: list[str] = []
+        while self._buffer:
+            if self._inside:
+                hits = [(self._buffer.find(t), t) for t in _THOUGHT_CLOSE if t in self._buffer]
+                if hits:
+                    index, tag = min(hits)
+                    self._buffer = self._buffer[index + len(tag) :]
+                    self._inside = False
+                    continue
+                keep = _partial_tag(self._buffer, _THOUGHT_CLOSE)
+                self._buffer = self._buffer[len(self._buffer) - keep :] if keep else ""
+                break
+            hits = [
+                (self._buffer.find(t), t, opens)
+                for tags, opens in ((_THOUGHT_OPEN, True), (_THOUGHT_CLOSE, False))
+                for t in tags
+                if t in self._buffer
+            ]
+            if hits:
+                index, tag, opens = min(hits)
+                out.append(self._buffer[:index])
+                self._buffer = self._buffer[index + len(tag) :]
+                self._inside = opens
+                continue
+            keep = _partial_tag(self._buffer, _THOUGHT_OPEN + _THOUGHT_CLOSE)
+            out.append(self._buffer[: len(self._buffer) - keep])
+            self._buffer = self._buffer[len(self._buffer) - keep :]
+            break
+        return "" if flagged else "".join(out)
+
+    def flush(self) -> str:
+        tail, self._buffer = ("" if self._inside else self._buffer), ""
+        return tail
+
+
+def _strip_thoughts(text: str) -> str:
+    cleaner = _ThoughtFilter()
+    return cleaner.feed(text) + cleaner.flush()
+
+
+def _is_thought(data: dict[str, Any]) -> bool:
+    choices = data.get("choices") or [{}]
+    delta = (choices[0] or {}).get("delta") or {}
+    return bool(((delta.get("extra_content") or {}).get("google") or {}).get("thought"))
+
+
 def _assistant_text(protocol: str, data: dict[str, Any], *, stream: bool) -> str:
     if protocol == "ollama":
         content = (data.get("message") or {}).get("content")
@@ -122,6 +195,10 @@ def _chat_request(
         return "/api/chat", payload
     token_key = "max_completion_tokens" if endpoint.name in {"openai", "azure"} else "max_tokens"
     payload[token_key] = tokens
+    if endpoint.name == "gemini" and model.lower().startswith("gemma"):
+        # Gemma thinks by default and spends the token budget on it. "minimal" is the
+        # only level the Gemini API accepts for these models.
+        payload["reasoning_effort"] = "minimal"
     if not endpoint.remote:
         payload["temperature"] = temperature
     return "/chat/completions", payload
@@ -300,6 +377,7 @@ class ModelService:
         )
         emitted = False
         terminal = False
+        cleaner = _ThoughtFilter()
         deadline = asyncio.get_running_loop().time() + self.timeout
         try:
             # Do not leave an asyncio timeout armed across a yielded token.
@@ -326,7 +404,12 @@ class ModelService:
                             or data.get("type") == "message_stop"
                             or choice.get("finish_reason")
                         )
-                        content = _assistant_text(self.endpoint.protocol, data, stream=True)
+                        content = cleaner.feed(
+                            _assistant_text(self.endpoint.protocol, data, stream=True),
+                            flagged=_is_thought(data),
+                        )
+                        if terminal:
+                            content += cleaner.flush()
                         if content:
                             if not emitted:
                                 self._mark("narrator", "healthy")
@@ -375,8 +458,12 @@ class ModelService:
                 tokens=num_predict,
                 schema=format_schema,
             )
-            content = _assistant_text(
-                self.endpoint.protocol, await self._json(self.endpoint, path, body), stream=False
+            content = _strip_thoughts(
+                _assistant_text(
+                    self.endpoint.protocol,
+                    await self._json(self.endpoint, path, body),
+                    stream=False,
+                )
             ).strip()
             if not content or len(content) > 65_536:
                 raise ModelResponseError("The utility model returned no usable content.")
