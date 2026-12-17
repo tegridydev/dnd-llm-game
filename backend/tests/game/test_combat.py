@@ -4,7 +4,7 @@ import pytest
 from sqlmodel import Session
 
 from dndllm26.core.errors import ConflictError
-from dndllm26.db.models import Combatant, DiceRoll, Hero
+from dndllm26.db.models import Combatant, DiceRoll, Encounter, Hero
 from dndllm26.game.campaigns import create_campaign
 from dndllm26.game.catalog import ABILITIES, build_hero_sheet
 from dndllm26.game.combat import (
@@ -15,6 +15,7 @@ from dndllm26.game.combat import (
     prepare_combat_action,
     start_encounter,
     _action_roll_formula,
+    _combatants,
     _effective_defense,
 )
 import dndllm26.game.combat as combat_module
@@ -119,6 +120,67 @@ def test_combat_action_applies_once_and_automates_round(engine) -> None:
         refreshed = encounter_detail(session, campaign.id or 0)
         assert refreshed is not None
         assert refreshed["recent_events"][-len(first_events) :] == first_events
+
+
+def test_defeating_the_last_enemy_ends_the_encounter(engine) -> None:
+    with Session(engine) as session:
+        sheet = build_hero_sheet("Dwarf", "Fighter")
+        hero = Hero(
+            name="Borin",
+            ancestry="Dwarf",
+            character_class="Fighter",
+            backstory="A steadfast guardian.",
+            **{ability: sheet[ability] for ability in ABILITIES},
+            max_hp=sheet["max_hp"],
+            armor_class=sheet["armor_class"],
+            speed=sheet["speed"],
+        )
+        session.add(hero)
+        session.flush()
+        campaign = create_campaign(
+            session,
+            title="Victory test",
+            setting="A ruined road",
+            tone="heroic",
+            protagonist_id=hero.id or 0,
+            companion_ids=[],
+            lore_document_ids=[],
+        )
+        encounter = start_encounter(session, campaign.id or 0, ["bandit"])
+        enemy = next(item for item in _combatants(session, encounter.id) if item.side == "enemy")
+        enemy.current_hp = 1
+        session.add(enemy)
+        session.flush()
+        pending, _ = prepare_combat_action(
+            session,
+            campaign_id=campaign.id or 0,
+            encounter_id=encounter.id or 0,
+            idempotency_key="finishing-blow",
+            action_id="weapon_attack",
+            target_id=enemy.id or 0,
+            destination_lane=None,
+        )
+        roll = DiceRoll(
+            campaign_id=campaign.id or 0,
+            pending_roll_id=pending.id,
+            formula=pending.formula,
+            rolls_json="[20]",
+            modifier=5,
+            total=25,
+            dc=pending.dc,
+            outcome="success",
+            reason=pending.reason,
+        )
+        session.add(roll)
+        session.flush()
+        events = apply_combat_roll(session, pending.id or 0, roll)
+        assert "The party wins the encounter." in events
+        session.refresh(encounter)
+        assert encounter.status == "victory"
+        detail = encounter_detail(session, campaign.id or 0)
+        assert detail is not None
+        assert detail["status"] == "victory"
+        assert detail["legal_actions"] == []
 
 
 def test_non_hostile_model_enemy_proposal_does_not_start_combat() -> None:
