@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -56,7 +57,7 @@ async def combat_action_stream(
                 "replayed": replayed,
             },
         )
-        yield emitter.emit("roll_required", pending_roll_snapshot(pending).__dict__)
+        yield emitter.emit("roll_required", asdict(pending_roll_snapshot(pending)))
         yield emitter.emit("done", {"status": "roll_required", "authoritative_refresh": True})
 
     return StreamingResponse(
