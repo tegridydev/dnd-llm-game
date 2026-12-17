@@ -189,3 +189,90 @@ def test_prompt_marks_protagonist_as_player_and_hides_corrupt_npc_memory() -> No
     )
     assert "Known NPCs: Arena Guard" in world_prompt
     assert "Known NPCs: Mira Voss" not in world_prompt
+
+
+def test_roll_text_is_shortened_at_a_boundary_not_mid_word() -> None:
+    from dndllm26.game.schemas import RollDecisionOutput, fit_text
+
+    long = (
+        "Following a target across crowded rooftops demands steady footing and quick reflexes, " * 4
+    )
+    cut = fit_text(long, 180)
+    assert len(cut) <= 181 and cut.endswith("…") and not cut[:-1].endswith("be")
+    assert cut[:-1].split()[-1] in {w.strip(",") for w in long.split()}
+    sentences = "You slip across the tiles. " * 20
+    assert fit_text(sentences, 100).endswith("tiles.")
+    assert fit_text("  short  ", 50) == "short"
+    decision = RollDecisionOutput(requires_roll=True, reason=long, narration=long)
+    assert len(decision.reason) <= 261 and len(decision.narration) <= 361
+
+
+def test_second_person_repair_conjugates_verbs_after_you() -> None:
+    cases = {
+        "Mira Voss fails a death save.": "You fail a death save.",
+        "Mira Voss succeeds on a death save.": "You succeed on a death save.",
+        "Mira Voss rolls a natural 20 and rises with 1 HP.": "You roll a natural 20 and rise with 1 HP.",
+        "Mira Voss misses Bandit.": "You miss Bandit.",
+        "Mira Voss suffers two death-save failures.": "You suffer two death-save failures.",
+        "Mira Voss stabilizes.": "You stabilize.",
+        "Mira Voss leads the party to safety.": "You lead the party to safety.",
+        "Mira Voss tries to flee, and Mira has no way out.": "You try to flee, and you have no way out.",
+    }
+    for original, expected in cases.items():
+        assert safe_second_person_narration(original, "Mira Voss") == expected
+    # Words that merely follow "you" are left alone.
+    assert safe_second_person_narration("The guard sees you always.", "Mira Voss") == (
+        "The guard sees you always."
+    )
+
+
+def test_death_save_resolution_prompt_forbids_dramatising_death() -> None:
+    from dndllm26.game.prompts import build_roll_resolution_prompt
+    from dndllm26.game.types import DiceRollSnapshot, PendingRollSnapshot
+
+    context = CampaignContext(
+        campaign_id=1,
+        title="The Gate",
+        setting="A dockside alley",
+        tone="grim",
+        characters=(),
+        turns=(),
+        world=WorldSnapshot(
+            current_location="Alley",
+            active_objective="Survive",
+            scene_summary="Mira is down.",
+            choices=(),
+            npcs=(),
+        ),
+        lore_documents=(),
+    )
+    pending = PendingRollSnapshot(
+        id=1,
+        campaign_id=1,
+        action_request_id=1,
+        action_text="death save",
+        formula="1d20",
+        ability="Combat",
+        skill=None,
+        dc=10,
+        reason="Resolve death save.",
+        narration="",
+        status="pending",
+    )
+    roll = DiceRollSnapshot(
+        id=1,
+        pending_roll_id=1,
+        formula="1d20",
+        rolls=(6,),
+        modifier=0,
+        total=6,
+        dc=10,
+        outcome="failure",
+        reason="Resolve death save.",
+    )
+    _, with_save = build_roll_resolution_prompt(
+        context, pending, roll, [], ("You fail a death save.",)
+    )
+    assert "This is a death save, not a death" in with_save
+    _, without = build_roll_resolution_prompt(context, pending, roll, [], ("You hit Bandit.",))
+    assert "not a death" not in without
