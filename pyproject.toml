@@ -5,7 +5,7 @@ description = "Hardened local-first LLM D&D web application"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 dependencies = [
-    "fastapi>=0.165.0,<0.166",
+    "fastapi>=0.165.0,<0.169",
     "uvicorn>=0.54.0,<0.55",
     "sqlmodel>=0.0.39,<0.1",
     "pydantic-settings>=2.14.1,<3",
